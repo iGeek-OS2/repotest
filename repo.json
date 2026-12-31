@@ -1,0 +1,56 @@
+{
+ "name": "Island Notice",
+ "description": "Dynamic Island用の通知表示を試す非公式jinsbスクリプト",
+ "packages": [
+  {
+   "id": "local.jinsb.islandnotice",
+   "name": "Island Notice",
+   "version": "0.1.0",
+   "description": "Dynamic Islandにアプリ名とアイコンを一時表示します。実験版。通常のバナーはそのまま残ります。",
+   "section": "Notifications",
+   "prefs": [
+    {
+     "kind": "note",
+     "title": "まずロック解除中にテストしてください。表示されない場合は、実際の通知をオフのままにしてログを確認してください。"
+    },
+    {
+     "kind": "switch",
+     "key": "preview",
+     "title": "テスト表示（切替ごとに1回）",
+     "default": false
+    },
+    {
+     "kind": "choice",
+     "key": "size",
+     "title": "サイズ",
+     "options": [
+      "小",
+      "中",
+      "大"
+     ],
+     "default": "中"
+    },
+    {
+     "kind": "slider",
+     "key": "duration",
+     "title": "表示時間（秒）",
+     "min": 2,
+     "max": 8,
+     "step": 1,
+     "default": 4
+    },
+    {
+     "kind": "switch",
+     "key": "live",
+     "title": "実際の通知を表示",
+     "default": false
+    },
+    {
+     "kind": "note",
+     "title": "通知本文は読みません。集中モードの判定には未対応です。"
+    }
+   ],
+   "script": "// Island Notice 0.1.0 — jinsb JavaScript. Only the newest presentation owns a timer.\n(() => {\n  const id = \"local.jinsb.islandnotice\";\n  let enabled = true, installed = false, paused = false;\n  let preview = !!pref(\"preview\"), live = !!pref(\"live\");\n  let serial = 0, active = null;\n\n  function optional(object, method, ...args) {\n    try { return object ? object.call(method, ...args) : null; }\n    catch (_) { return null; }\n  }\n\n  function unlocked() {\n    const manager = optional(cls(\"SBLockScreenManager\"), \"sharedInstance\");\n    const locked = optional(manager, \"isUILocked\");\n    return locked === false || locked === 0;\n  }\n\n  function dismiss() {\n    const old = active;\n    active = null;\n    if (!old) return true;\n    try {\n      old.assertion.call(\"invalidateWithReason:\", \"Island Notice ended\");\n      return true;\n    } catch (_) {\n      active = old;\n      paused = true;\n      log(\"E_DISMISS: could not end the presentation. Live display paused.\");\n      return false;\n    }\n  }\n\n  function stop() {\n    ++serial;\n    dismiss();\n  }\n\n  function make(name, init, ...args) {\n    const type = cls(name);\n    if (!type) throw new Error(\"class\");\n    const result = type.alloc().call(init, ...args);\n    if (!result) throw new Error(\"init\");\n    return result;\n  }\n\n  function appName(bundle) {\n    const app = optional(cls(\"LSApplicationProxy\"), \"applicationProxyForIdentifier:\", bundle);\n    const name = optional(app, \"localizedName\") || optional(app, \"displayName\");\n    return typeof name === \"string\" && name.trim() ? name.trim().slice(0, 50) : \"通知\";\n  }\n\n  function present(bundle, demo, ticket) {\n    if (!enabled || ticket !== serial || (!demo && (!live || paused))) return;\n    let stage = \"LOCK\";\n    try {\n      if (!unlocked()) {\n        if (demo) log(\"E_LOCK: device locked or lock state unavailable.\");\n        return;\n      }\n      stage = \"CONTROLLER\";\n      const app = cls(\"UIApplication\").sharedApplication();\n      const controller = app.systemApertureControllerForMainDisplay();\n      if (!controller) throw new Error(stage);\n\n      stage = \"ICON\";\n      const ui = cls(\"UIImage\");\n      const icon = optional(ui, \"_applicationIconImageForBundleIdentifier:format:scale:\",\n                            bundle, 2, Number(device.scale) || 3) ||\n                   optional(ui, \"systemImageNamed:\", \"bell.fill\");\n      if (!icon) throw new Error(stage);\n      const image = optional(icon, \"imageWithRenderingMode:\", 1) || icon;\n      const imageProvider = () => make(\"SBUISystemApertureImageContentProvider\", \"initWithImage:\", image);\n\n      stage = \"CONTENT\";\n      const content = make(\"SBUISystemApertureContentProvider\", \"init\");\n      content.setLeadingContentViewProvider_(imageProvider());\n      content.setMinimalContentViewProvider_(imageProvider());\n      const size = pref(\"size\");\n      const primary = make(\"SBUISystemApertureTextContentProvider\", \"initWithText:style:\",\n                           demo ? \"Island Notice\" : appName(bundle), 0);\n      const secondary = make(\"SBUISystemApertureTextContentProvider\", \"initWithText:style:\",\n                             demo ? \"テスト通知です\" : \"新しい通知\", 1);\n      if (size === \"大\") {\n        optional(optional(primary, \"providedView\"), \"setNumberOfLines:\", 2);\n        optional(optional(secondary, \"providedView\"), \"setNumberOfLines:\", 3);\n      }\n      content.setPrimaryContentViewProvider_(primary);\n      content.setSecondaryContentViewProvider_(secondary);\n\n      stage = \"ELEMENT\";\n      const key = make(\"_SBSystemApertureElementIdentification\", \"initWithClientIdentifier:elementIdentifier:\",\n                       id, id + \".\" + Date.now() + \".\" + ticket);\n      const element = make(\"SBSystemApertureProvidedContentElement\", \"initWithIdentifier:contentProvider:\", key, content);\n      const mode = size === \"小\" ? 3 : 1;\n      element.setMinimumSupportedLayoutMode_(mode);\n      element.setMaximumSupportedLayoutMode_(mode);\n      element.setPreferredLayoutMode_(mode);\n\n      stage = \"REGISTER\";\n      if (!unlocked() || ticket !== serial || !enabled) return;\n      const assertion = controller.registerElement_(element);\n      if (!assertion) throw new Error(stage);\n      active = { assertion, element, content };\n      const duration = Math.min(8, Math.max(2, Number(pref(\"duration\")) || 4));\n      const end = Date.now() + duration * 1000;\n      function expire() {\n        if (serial !== ticket || !active) return;\n        const left = (end - Date.now()) / 1000;\n        if (left <= 0 || !unlocked()) dismiss();\n        else after(Math.min(0.5, left), expire);\n      }\n      after(0.5, expire);\n      if (optional(assertion, \"respondsToSelector:\", \"invalidate\"))\n        whenGone(assertion, \"invalidate\", 0);\n      if (demo) log(\"PREVIEW_REGISTERED: check the Dynamic Island.\");\n    } catch (_) {\n      dismiss();\n      paused = true;\n      log(\"E_\" + stage + \": presentation unavailable. Live display paused.\");\n    }\n  }\n\n  function queue(bundle, demo) {\n    const ticket = ++serial;\n    // End the previous presentation even if the next request is later skipped.\n    after(0.05, () => {\n      if (ticket !== serial || !enabled) return;\n      if (dismiss()) present(bundle, demo, ticket);\n    });\n  }\n\n  function banner(self, orig, request) {\n    // orig() reuses all original arguments, including any system completion block.\n    const result = orig();\n    if (enabled && live && !paused) {\n      const section = optional(request, \"sectionIdentifier\");\n      if (typeof section === \"string\" && /^[a-zA-Z0-9_-]+(\\.[a-zA-Z0-9_-]+)+$/.test(section))\n        queue(section, false);\n    }\n    return result;\n  }\n\n  function connect() {\n    if (installed || !live || !enabled || paused) return;\n    for (const method of [\"postNotificationWithRequest:\", \"_postNotificationRequest:modal:completion:\"]) {\n      if (hook(\"SBNotificationBannerDestination\", method, banner)) {\n        installed = true;\n        log(\"BANNER_READY\");\n        return;\n      }\n    }\n    log(\"E_BANNER: banner method unavailable. Preview only.\");\n  }\n\n  function refresh(testChanges) {\n    const nextPreview = !!pref(\"preview\");\n    const test = testChanges && preview !== nextPreview;\n    preview = nextPreview;\n    const wasLive = live;\n    live = !!pref(\"live\");\n    if ((!live && wasLive) || test) stop();\n    if (test) {\n      if (active) return;\n      paused = false;\n      queue(\"com.apple.Preferences\", true);\n    }\n    connect();\n  }\n\n  onPrefs(() => refresh(true));\n  onSwitch(on => {\n    enabled = !!on;\n    if (enabled) refresh(false);\n    else stop();\n  });\n  connect();\n})();\n"
+  }
+ ]
+}
